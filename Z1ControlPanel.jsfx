@@ -1,0 +1,937 @@
+desc:Z1ControlPanel (Korg Z1 SysEx editor)
+author:Scott / Claude
+version:0.1
+about:
+  Program editor for the Korg Z1 synthesizer, built from Korg's "Z1 MIDI Implementation" rev 1.0 (1997.9.12).
+  SETUP: put this on a track whose MIDI hardware output goes to the Z1's MIDI IN, and whose MIDI input is the Z1's MIDI OUT.
+  On the Z1: set Global MIDI channel to match slider 1, SysEx Receive = ENABLE, SysEx Transmit = ON (so knob moves on the synth show up here).
+  GET asks the Z1 for its current program and fills in the panel. Knob edits send SysEx Parameter Change messages.
+  ASSUMPTIONS TO VERIFY ON HARDWARE: (1) Parameter ID base (slider 2) - if every knob lands on the wrong parameter, flip it.
+  (2) Negative values are sent as 14-bit two's complement. (3) Bank select = CC0 0 + CC32 (0=A, 1=B) then Program Change.
+  NOT IN THIS VERSION: FX1/FX2/Master effect parameter pages, PE knob assignments, Multi/Pattern/Global editing, per-oscillator-type mod routings, program name editing.
+
+slider1:1<1,16,1>MIDI Channel (Z1 Global Channel)
+slider2:0<0,1,1{As listed,Zero-based}>Parameter ID Base
+
+in_pin:none
+out_pin:none
+options:no_meter
+
+@init
+ext_noinit = 1;
+
+// ---------------- memory map ----------------
+P_PID=0; P_EX=1000; P_OFF=2000; P_SH=3000; P_MSK=4000; P_MIN=5000; P_MAX=6000; P_VAL=7000;
+P_PG=8000; P_X=9000; P_Y=10000; P_KIND=11000; P_LST=12000; P_NAME=13000; P_TY=14000;
+P_DV=15000; P_DO=16000; P_PEND=17000;
+PROG=20000; QB=21000; BUF=22000; RBUF=23000; CMDB=28000; EGP=29000;
+IT=29500; IS=29510; FT=29520; FC=29530; FR=29540; EGB=29550;
+M_LBL=30000; M_S=31000; M_I=32000; LSTR=33000;
+
+CW=78; CH=86; GX=18; GY=104;
+np=0; nr=0; qh=0; qt=0; cqh=0; cqt=0; page=0; mscroll=0; drag_n=-1; chan=0; idbias=0;
+strcpy(#pname, "NO DATA - PRESS GET");
+
+// ---------------- value lists (index = value - min) ----------------
+LSTR[1]="Off|EG1|EG2|EG3|EG4|Amp EG|LFO1|LFO2|LFO3|LFO4|Portam|Note Lin|Note Exp|Split Hi|Split Lo|Vel Soft|Vel Med|Vel Hard|PBend|AftTch|ModWhl|AT+MW|ATHalf+MW|X +/-|X +|X -|Y +/-|Y +|Y -|Knob1|Knob2|Knob3|Knob4|Knob5|SW1|SW2|Foot SW|Foot Ped|Damper|Sostnto|Breath|Volume|Panpot|Expres|PortTime|PortSW|MFX SW|FX1 SW|FX2 SW";
+LSTR[2]="Standard|Comb|VPM|Resonance|Ring Mod|Cross Mod|Sync|Organ|E.Piano|Brass|Reed|Plucked|Bowed";
+LSTR[3]="Tri 0|Tri 90|Tri Rnd|Sine|Saw Up 0|Saw Up 180|Saw Dn 0|Saw Dn 180|Square|S&H|Rnd Vec|Step Tri4|Step Tri6|Step Saw4|Step Saw6|Exp Tri|Exp Saw Up|Exp Saw Dn";
+LSTR[4]="LPF|HPF|BPF|BRF|2BPF";
+LSTR[5]="EG1|EG2|EG3|EG4|Amp EG";
+LSTR[6]="SAW|SQU|TRI|SIN";
+LSTR[7]="SERI1|SERI2|PARA";
+LSTR[8]="FLT1|FLT2|FLT1&2";
+LSTR[9]="MONO MULTI|MONO SINGLE|POLY";
+LSTR[10]="LAST|LOW|HIGH";
+LSTR[11]="OFF|byTIMBRE|byVOICE";
+LSTR[12]="THRU|LPF|HPF|BPF";
+LSTR[13]="Synth-Hard|Synth-Soft|Synth-Lead|Synth-Motion|Synth-Bass|E.Piano|Organ|Keyboard|Bell|Strings|Bad/Choir|Brass|Reed/Wind|Guitar/Plucked|Bass|Percussive|Arpeggio|SFX/Other";
+LSTR[14]="Overdrive|Compressor|Param EQ|Wah|Exciter|Decimator|Chorus|Flanger|Phaser|Rotary-S|Delay|Talk Mod|Multitap|Ensemble|Rotary-L";
+LSTR[15]="Overdrive|Compressor|Param EQ|Wah|Exciter|Decimator|Chorus|Flanger|Phaser|Rotary-S|Delay";
+LSTR[16]="Stereo Delay|Reverb-Hall|Reverb-Room";
+LSTR[17]="Equal|Pure Maj|Pure Min|Arabic|Pythag|Werckmeister|Kirnberger|Slendro|Pelog|User 1|User 2";
+LSTR[18]="C|C#|D|D#|E|F|F#|G|G#|A|A#|B";
+LSTR[19]="16T|16|8T|8|4T|4";
+LSTR[20]="32'|16'|8'|4'";
+LSTR[21]="Mod SW1|MFX On/Off|FX1 On/Off|FX2 On/Off|Oct Up|Oct Down|Mono SW|Unison SW";
+LSTR[22]="Mod SW2|MFX On/Off|FX1 On/Off|FX2 On/Off|Oct Up|Oct Down|Mono SW|Unison SW";
+LSTR[23]="Foot SW|Damper|Porta SW|Sostenuto|MFX On/Off|FX1 On/Off|FX2 On/Off|Oct Up|Oct Down|Mono SW|Unison SW|Arp On/Off|Pad Hold";
+LSTR[24]="Foot Pedal|Breath|Porta Time|Volume|Panpot|Expression";
+LSTR[25]="SAW|PULSE";
+LSTR[26]="CLIP|RESO";
+LSTR[27]="SAW|SQU|TRI|SIN|OSC1(2)|Sub OSC|Filter1|Filter2";
+LSTR[28]="OSC+Noise|Sub+Noise|Flt1+Noise|Flt2+Noise|Pulse Noise|Impulse";
+LSTR[29]="OSC|Sub OSC|Noise|Filter1|Filter2";
+LSTR[30]="SIN1|SIN2|SIN3|TRI";
+LSTR[31]="Brass 1|Brass 2|Brass 3|Horn 1|Horn 2|ReedBrass";
+LSTR[32]="Hard Sax 1|Hard Sax 2|Hard Sax 3|Soft Sax 1|Soft Sax 2|DblReed 1|DblReed 2|Bassoon|Clarinet|Flute 1|Flute 2|PanFlute|Ocarina|Shakuhachi|Harmonica 1|Harmonica 2|ReedSynth";
+LSTR[34]="OFF|2|3|6";
+LSTR[35]="LFO1|LFO2|LFO3|LFO4";
+TABS="OSC 1|OSC 2|MIX|FILTER|AMP|EG 1|EG 2|EG 3|EG 4|LFO|FX|COMMON|CTRL/ARP|MOD";
+STTXT="|Dump received|Requested program|Write sent|Write completed|Write ERROR|Load completed|Load ERROR|Format ERROR";
+
+// ---------------- drawing helpers ----------------
+function setc(r,g,b) ( gfx_set(r/255, g/255, b/255, 1); );
+function setca(r,g,b,a) ( gfx_set(r/255, g/255, b/255, a); );
+function inbox(x,y,w,h) ( mouse_x >= x && mouse_x < x+w && mouse_y >= y && mouse_y < y+h; );
+function txt_c(s, cx, y) ( gfx_measurestr(s, tw, th); gfx_x = cx - tw*0.5; gfx_y = y; gfx_drawstr(s); );
+function txt_cc(s, cx, cy) ( gfx_measurestr(s, tw, th); gfx_x = cx - tw*0.5; gfx_y = cy - th*0.5; gfx_drawstr(s); );
+function arc(cx, cy, r, a0, a1) local(n, i, aa, bb) (
+  n = max(2, floor(abs(a1 - a0) * r / 3));
+  i = 0;
+  while (i < n) (
+    aa = a0 + (a1 - a0) * i / n;
+    bb = a0 + (a1 - a0) * (i + 1) / n;
+    gfx_line(cx + sin(aa)*r, cy - cos(aa)*r, cx + sin(bb)*r, cy - cos(bb)*r, 1);
+    i += 1;
+  );
+);
+function panel(x, y, w, h, t) (
+  setc(31,32,39); gfx_rect(x, y, w, h);
+  setc(52,55,66); gfx_rect(x, y, w, h, 0);
+  setc(130,136,150); gfx_x = x + 8; gfx_y = y + 3; gfx_drawstr(t);
+);
+function lvy(l, y, h, bip) (
+  bip ? (y + h*0.5 - (l/99)*h*0.44) : (y + h*0.95 - (l/99)*h*0.9);
+);
+
+// ---------------- list / value helpers ----------------
+function getitem(s, idx, out) local(i, n, len, st, en, c) (
+  len = strlen(s); i = 0; n = 0; st = 0; en = len;
+  while (i < len) (
+    c = str_getchar(s, i);
+    c == 124 ? (
+      n == idx ? ( en = i; i = len; ) : ( n += 1; st = i + 1; );
+    );
+    i += 1;
+  );
+  strcpy_substr(out, s, st, en - st);
+);
+function vtext(n, out) local(v, l) (
+  v = P_VAL[n]; l = P_LST[n];
+  l > 0 ? (
+    getitem(LSTR[l], v - P_MIN[n], out);
+  ) : P_KIND[n] == 1 ? (
+    strcpy(out, v ? "ON" : "OFF");
+  ) : P_DV[n] != 1 ? (
+    sprintf(out, (P_DV[n] == 10 || P_DV[n] == 2) ? "%.1f" : "%.2f", (v + P_DO[n]) / P_DV[n]);
+  ) : (
+    sprintf(out, "%d", v + P_DO[n]);
+  );
+);
+function setv(n, v) (
+  v = max(P_MIN[n], min(P_MAX[n], floor(v + 0.5)));
+  v != P_VAL[n] ? (
+    P_VAL[n] = v;
+    P_PEND[n] ? 0 : ( P_PEND[n] = 1; QB[qh & 255] = n; qh += 1; );
+  );
+);
+
+// ---------------- widgets (immediate mode: draw + handle mouse) ----------------
+function ui_knob(n, x, y) local(cx, cy, mn, mx, v, rg, nrm, a, zc, lo, hi, hot) (
+  cx = x + CW*0.5; cy = y + 25;
+  mn = P_MIN[n]; mx = P_MAX[n]; v = P_VAL[n]; rg = max(1, mx - mn);
+  nrm = (v - mn) / rg; a = -2.356 + nrm * 4.712;
+  hot = (drag_n < 0 && inbox(cx-24, cy-24, 48, 48)) || drag_n == n;
+  setc(44,46,56); gfx_circle(cx, cy, 15, 1, 1);
+  setc(58,61,72); arc(cx, cy, 21, -2.356, 2.356); arc(cx, cy, 20, -2.356, 2.356);
+  zc = (mn < 0) ? (-2.356 + (0 - mn) / rg * 4.712) : -2.356;
+  lo = min(a, zc); hi = max(a, zc);
+  hot ? setc(150,238,255) : setc(96,215,255);
+  arc(cx, cy, 21, lo, hi); arc(cx, cy, 20, lo, hi);
+  setc(235,238,245); gfx_line(cx + sin(a)*7, cy - cos(a)*7, cx + sin(a)*15, cy - cos(a)*15, 1);
+  hot ? setc(230,234,240) : setc(170,176,190);
+  txt_c(P_NAME[n], cx, y + 50);
+  vtext(n, #vt);
+  hot ? setc(255,168,76) : setc(130,136,150);
+  txt_c(#vt, cx, y + 63);
+  (hot && mclick && drag_n < 0) ? ( drag_n = n; drag_f = v; );
+  (drag_n == n && mdown) ? (
+    drag_f = max(mn, min(mx, drag_f + (last_my - mouse_y) * rg / ((mouse_cap & 8) ? 1000 : 200)));
+    setv(n, drag_f);
+  );
+  (hot && drag_n < 0 && mouse_wheel != 0 && !wheel_used) ? ( setv(n, v + (mouse_wheel > 0 ? 1 : -1)); wheel_used = 1; );
+);
+function ui_selw(n, bx, by, bw, bh) local(hot, v, mn, mx) (
+  mn = P_MIN[n]; mx = P_MAX[n]; v = P_VAL[n];
+  hot = drag_n < 0 && inbox(bx, by, bw, bh);
+  setc(hot ? 56 : 44, hot ? 60 : 47, hot ? 74 : 58); gfx_rect(bx, by, bw, bh);
+  setc(70,74,88); gfx_rect(bx, by, bw, bh, 0);
+  vtext(n, #sv); setc(96,215,255); txt_cc(#sv, bx + bw*0.5, by + bh*0.5);
+  (hot && mclick) ? setv(n, v >= mx ? mn : v + 1);
+  (hot && rclick) ? setv(n, v <= mn ? mx : v - 1);
+  (hot && mouse_wheel != 0 && !wheel_used) ? ( setv(n, v + (mouse_wheel > 0 ? 1 : -1)); wheel_used = 1; );
+);
+function ui_sel(n, x, y) (
+  ui_selw(n, x + 3, y + 11, CW - 6, 26);
+  setc(170,176,190); txt_c(P_NAME[n], x + CW*0.5, y + 50);
+);
+function ui_tog(n, x, y) local(bx, by, bw, bh, hot, v) (
+  bx = x + 3; by = y + 11; bw = CW - 6; bh = 26; v = P_VAL[n];
+  hot = drag_n < 0 && inbox(bx, by, bw, bh);
+  v ? setc(40,110,130) : setc(hot ? 56 : 44, hot ? 60 : 47, hot ? 74 : 58);
+  gfx_rect(bx, by, bw, bh);
+  setc(70,74,88); gfx_rect(bx, by, bw, bh, 0);
+  v ? setc(190,245,255) : setc(130,136,150);
+  txt_cc(v ? "ON" : "OFF", bx + bw*0.5, by + bh*0.5);
+  setc(170,176,190); txt_c(P_NAME[n], x + CW*0.5, y + 50);
+  (hot && mclick) ? setv(n, !v);
+);
+function ui_hs(n, x, y, w, h) local(mn, mx, v, rg, hot, zx, vx) (
+  mn = P_MIN[n]; mx = P_MAX[n]; v = P_VAL[n]; rg = max(1, mx - mn);
+  hot = (drag_n < 0 && inbox(x, y, w, h)) || drag_n == n;
+  setc(24,25,31); gfx_rect(x, y, w, h);
+  zx = x + (0 - mn) / rg * w; vx = x + (v - mn) / rg * w;
+  hot ? setc(255,190,110) : setc(230,150,60);
+  gfx_rect(min(zx, vx), y, abs(vx - zx) + 1, h);
+  setc(70,74,88); gfx_rect(x, y, w, h, 0);
+  setc(235,238,245); sprintf(#hv, "%d", v); txt_cc(#hv, x + w*0.5, y + h*0.5);
+  (hot && mclick && drag_n < 0) ? ( drag_n = n; drag_f = v; );
+  (drag_n == n && mdown) ? (
+    drag_f = max(mn, min(mx, drag_f + (mouse_x - last_mx) * rg / (w * ((mouse_cap & 8) ? 8 : 1))));
+    setv(n, drag_f);
+  );
+  (hot && drag_n < 0 && mouse_wheel != 0 && !wheel_used) ? ( setv(n, v + (mouse_wheel > 0 ? 1 : -1)); wheel_used = 1; );
+);
+function btn(x, y, w, h, lbl, act) local(hot) (
+  hot = inbox(x, y, w, h);
+  setc(hot ? 70 : 50, hot ? 76 : 54, hot ? 92 : 64); gfx_rect(x, y, w, h);
+  act ? setc(255,168,76) : setc(205,210,220);
+  txt_cc(lbl, x + w*0.5, y + h*0.5);
+  hot && mclick;
+);
+
+// ---------------- displays ----------------
+function draw_eg(x, y, w, h, sl, aT, aL, dT, bL, sT, sL, rT, rL, bip) local(wa, wd, ws, wh, wr, tot, i, j, xa, xb, ya, yb, base, t) (
+  setc(14,15,19); gfx_rect(x, y, w, h);
+  setc(52,55,66); gfx_rect(x, y, w, h, 0);
+  bip ? ( setca(80,84,98,0.6); gfx_line(x, y + h*0.5, x + w, y + h*0.5, 0); );
+  wa = 6 + aT; wd = 6 + dT; ws = 6 + sT; wh = 40; wr = 6 + rT;
+  tot = wa + wd + ws + wh + wr;
+  EGP[0] = x;
+  EGP[1] = EGP[0] + w*wa/tot;
+  EGP[2] = EGP[1] + w*wd/tot;
+  EGP[3] = EGP[2] + w*ws/tot;
+  EGP[4] = EGP[3] + w*wh/tot;
+  EGP[5] = x + w;
+  EGP[6] = lvy(sl, y, h, bip);
+  EGP[7] = lvy(aL, y, h, bip);
+  EGP[8] = lvy(bL, y, h, bip);
+  EGP[9] = lvy(sL, y, h, bip);
+  EGP[10] = EGP[9];
+  EGP[11] = lvy(rL, y, h, bip);
+  base = bip ? (y + h*0.5) : (y + h*0.95);
+  i = 0;
+  while (i < 5) (
+    xa = EGP[i]; xb = EGP[i+1]; ya = EGP[6+i]; yb = EGP[7+i];
+    j = floor(xa);
+    while (j < xb) (
+      t = (j - xa) / max(1, xb - xa);
+      setca(96,215,255,0.14); gfx_line(j, ya + (yb - ya)*t, j, base, 0);
+      j += 1;
+    );
+    setc(96,215,255); gfx_line(xa, ya, xb, yb, 1);
+    i += 1;
+  );
+  i = 0;
+  while (i < 6) ( setc(255,255,255); gfx_circle(EGP[i], EGP[6+i], 3, 1, 1); i += 1; );
+);
+function draw_filt(x, y, w, h, ty, cut, res) local(i, f, fc, q, r2, den, hh, db, yy, py) (
+  setc(14,15,19); gfx_rect(x, y, w, h);
+  setc(52,55,66); gfx_rect(x, y, w, h, 0);
+  setca(80,84,98,0.6); gfx_line(x, y + h*0.35, x + w, y + h*0.35, 0);
+  fc = 20 * pow(1000, cut/99); q = 0.6 + res/99*7;
+  i = 0;
+  while (i < w) (
+    f = 20 * pow(1000, i/w); r2 = sqr(f/fc);
+    den = sqrt(sqr(1 - r2) + r2/(q*q));
+    hh = (ty == 1) ? 1/den : (ty == 2) ? r2/den : (ty == 4) ? abs(1 - r2)/den : sqrt(r2)/q/den * (ty == 5 ? 1.6 : 1);
+    db = 20 * log10(max(hh, 0.0001));
+    yy = max(y + 1, min(y + h - 1, y + h*(0.35 - db/90)));
+    setca(96,215,255,0.14); gfx_line(x + i, yy, x + i, y + h - 1, 0);
+    i > 0 ? ( setc(96,215,255); gfx_line(x + i - 1, py, x + i, yy, 1); );
+    py = yy;
+    i += 1;
+  );
+);
+function draw_osc(o) local(x, y, w, h, i, u, ph, wv, e, wl, tl, sl, tot, d, v, py, hh, ty) (
+  x = GX; y = GY; w = 300; h = 160;
+  setc(14,15,19); gfx_rect(x, y, w, h);
+  setc(52,55,66); gfx_rect(x, y, w, h, 0);
+  setca(80,84,98,0.6); gfx_line(x, y + h*0.5, x + w, y + h*0.5, 0);
+  ty = P_VAL[IT[o]];
+  ty == 0 ? (
+    wv = P_VAL[IS[o]]; e = P_VAL[IS[o]+1]; wl = P_VAL[IS[o]+2]; tl = P_VAL[IS[o]+3]; sl = P_VAL[IS[o]+4];
+    tot = max(1, wl + tl + sl);
+    d = 0.5 - e/99*0.45;
+    i = 0;
+    while (i < w) (
+      u = i / w * 2; ph = u - floor(u);
+      v = wl * (wv ? (ph < d ? 1 : -1) : (2*ph - 1)) + tl * (1 - 4*abs(ph - 0.5)) + sl * sin(6.2832*ph);
+      v = v / tot;
+      hh = y + h*0.5 - v * h * 0.42;
+      setca(96,215,255,0.16); gfx_line(x + i, y + h*0.5, x + i, hh, 0);
+      i > 0 ? ( setc(96,215,255); gfx_line(x + i - 1, py, x + i, hh, 1); );
+      py = hh;
+      i += 1;
+    );
+  ) : (
+    getitem(LSTR[2], ty, #tn);
+    gfx_setfont(3); setc(96,215,255); txt_cc(#tn, x + w*0.5, y + h*0.5); gfx_setfont(2);
+  );
+);
+
+// ---------------- MIDI / SysEx helpers ----------------
+function setst(c) ( st_code = c; st_t = time_precise(); );
+function cmd_start() ( cbase = (cqh & 31) * 16; cn = 0; );
+function cmd_add(b) ( CMDB[cbase + 1 + cn] = b; cn += 1; );
+function cmd_send() ( CMDB[cbase] = cn; cqh += 1; );
+function req_current() (
+  cmd_start(); cmd_add(240); cmd_add(66); cmd_add(48 + chan); cmd_add(70); cmd_add(16); cmd_add(0); cmd_add(247); cmd_send();
+);
+function write_prog(b, p) (
+  cmd_start(); cmd_add(240); cmd_add(66); cmd_add(48 + chan); cmd_add(70); cmd_add(17); cmd_add(b); cmd_add(p); cmd_add(247); cmd_send();
+);
+function do_pc() (
+  cmd_start(); cmd_add(176 + chan); cmd_add(0); cmd_add(0); cmd_send();
+  cmd_start(); cmd_add(176 + chan); cmd_add(32); cmd_add(curbank); cmd_send();
+  cmd_start(); cmd_add(192 + chan); cmd_add(curprog); cmd_send();
+  req_current();
+);
+function send_param(n) local(id, v) (
+  P_PEND[n] = 0;
+  id = P_EX[n] * 2048 + P_PID[n] + idbias;
+  v = P_VAL[n]; v < 0 ? (v += 16384);
+  BUF[0] = 240; BUF[1] = 66; BUF[2] = 48 + chan; BUF[3] = 70; BUF[4] = 65; BUF[5] = 1;
+  BUF[6] = id & 127; BUF[7] = (id >> 7) & 127;
+  BUF[8] = v & 127; BUF[9] = (v >> 7) & 127; BUF[10] = 247;
+  midisend_buf(0, BUF, 11);
+);
+function unpack(st, n) local(idx, p, h) (
+  idx = 0;
+  while ((p = st + 8*floor(idx/7) + 1 + (idx % 7)) < n - 1 && idx < 640) (
+    h = RBUF[st + 8*floor(idx/7)];
+    PROG[idx] = RBUF[p] + (((h >> (idx % 7)) & 1) * 128);
+    idx += 1;
+  );
+);
+function decode_all() local(n, raw, v) (
+  n = 0;
+  while (n < np) (
+    raw = PROG[P_OFF[n]];
+    v = (raw >> P_SH[n]) & P_MSK[n];
+    (P_MIN[n] < 0 && P_MSK[n] == 255 && v > 127) ? (v -= 256);
+    P_VAL[n] = max(P_MIN[n], min(P_MAX[n], v));
+    n += 1;
+  );
+);
+function mk_name() local(i, c) (
+  strcpy(#pname, "");
+  i = 0;
+  while (i < 16) (
+    c = PROG[i]; (c < 32 || c > 126) ? (c = 32);
+    sprintf(#tmpc, "%c", c); strcat(#pname, #tmpc);
+    i += 1;
+  );
+);
+function handle_sysex(n) local(f, st, id, v, ex, pid, i) (
+  (RBUF[1] == 66 && (RBUF[2] & 240) == 48 && RBUF[3] == 70) ? (
+    f = RBUF[4];
+    (f == 64 || (f == 76 && ((RBUF[5] >> 4) & 3) == 0)) ? (
+      st = (f == 64) ? 6 : 8;
+      f == 76 ? ( curbank = RBUF[5] & 1; curprog = RBUF[6]; );
+      unpack(st, n); decode_all(); mk_name(); setst(1);
+    ) : f == 65 ? (
+      (RBUF[5] & 3) == 1 ? (
+        id = RBUF[6] + RBUF[7]*128 - idbias; v = RBUF[8] + RBUF[9]*128;
+        v >= 8192 ? (v -= 16384);
+        ex = (id >> 11) & 7; pid = id & 2047;
+        i = 0;
+        while (i < np) (
+          (P_PID[i] == pid && P_EX[i] == ex) ? ( P_VAL[i] = max(P_MIN[i], min(P_MAX[i], v)); i = np; );
+          i += 1;
+        );
+      );
+    ) : f == 35 ? setst(6) : f == 33 ? setst(4) : f == 34 ? setst(5) : f == 36 ? setst(7) : f == 38 ? setst(8);
+  );
+);
+
+// ---------------- parameter definition ----------------
+function par(pg, cx, cy, kind, lst, pid, ex, off, sh, wd, mn, mx, nm, ty) local(n) (
+  n = np;
+  P_PG[n] = pg; P_X[n] = cx; P_Y[n] = cy; P_KIND[n] = kind; P_LST[n] = lst;
+  P_PID[n] = pid; P_EX[n] = ex; P_OFF[n] = off; P_SH[n] = sh; P_MSK[n] = (1 << wd) - 1;
+  P_MIN[n] = mn; P_MAX[n] = mx; P_NAME[n] = nm; P_TY[n] = ty;
+  P_VAL[n] = max(mn, 0); P_DV[n] = 1; P_DO[n] = 0; P_PEND[n] = 0;
+  np += 1;
+  n;
+);
+function kn(pg,cx,cy,pid,off,mn,mx,nm) ( par(pg,cx,cy,0,0,pid,0,off,0,8,mn,mx,nm,-1); );
+function knb(pg,cx,cy,pid,off,sh,wd,mn,mx,nm) ( par(pg,cx,cy,0,0,pid,0,off,sh,wd,mn,mx,nm,-1); );
+function se(pg,cx,cy,lst,pid,off,mn,mx,nm) ( par(pg,cx,cy,2,lst,pid,0,off,0,8,mn,mx,nm,-1); );
+function seb(pg,cx,cy,lst,pid,off,sh,wd,mn,mx,nm) ( par(pg,cx,cy,2,lst,pid,0,off,sh,wd,mn,mx,nm,-1); );
+function tg(pg,cx,cy,pid,off,sh,nm) ( par(pg,cx,cy,1,0,pid,0,off,sh,1,0,1,nm,-1); );
+function fm(n, dv, dofs) ( P_DV[n] = dv; P_DO[n] = dofs; n; );
+// oscillator-type-specific parameter (shown only when that OSC's type matches); o=0/1, t=type, c/r = grid col/row inside type panel
+function op(o,t,c,r,kind,lst,pid,rel,sh,wd,mn,mx,nm) ( par(o, c, 2.2 + r, kind, lst, pid, 1 + o, 168 + 52*o + rel, sh, wd, mn, mx, nm, t); );
+function mrow(nm, sp, so, ip, io) local(a, b) (
+  a = par(99,0,0,2,1,sp,0,so,0,8,0,48,"Source",-1);
+  b = par(99,0,0,3,0,ip,0,io,0,8,-99,99,"Int",-1);
+  M_LBL[nr] = nm; M_S[nr] = a; M_I[nr] = b; nr += 1;
+);
+function egkn(j) ( j==0 ? "Start Lvl" : j==1 ? "Atk Time" : j==2 ? "Atk Lvl" : j==3 ? "Dec Time" : j==4 ? "Brk Lvl" : j==5 ? "Slp Time" : j==6 ? "Sus Lvl" : j==7 ? "Rel Time" : "Rel Lvl"; );
+function mixname(j) ( j==0 ? "OSC1 Out1" : j==1 ? "OSC1 Out2" : j==2 ? "OSC2 Out1" : j==3 ? "OSC2 Out2" : j==4 ? "Sub Out1" : j==5 ? "Sub Out2" : j==6 ? "Noise Out1" : j==7 ? "Noise Out2" : j==8 ? "Feedbk Out1" : "Feedbk Out2"; );
+function mixmod(j) ( j==0 ? "Mix OSC1 Out1 Level" : j==1 ? "Mix OSC1 Out2 Level" : j==2 ? "Mix OSC2 Out1 Level" : j==3 ? "Mix OSC2 Out2 Level" : j==4 ? "Mix Sub Out1 Level" : j==5 ? "Mix Sub Out2 Level" : j==6 ? "Mix Noise Out1 Level" : j==7 ? "Mix Noise Out2 Level" : j==8 ? "Mix Feedbk Out1 Level" : "Mix Feedbk Out2 Level"; );
+function egmn(k, t) ( k==0 ? (t ? "EG1 Time Mod" : "EG1 Level Mod") : k==1 ? (t ? "EG2 Time Mod" : "EG2 Level Mod") : k==2 ? (t ? "EG3 Time Mod" : "EG3 Level Mod") : (t ? "EG4 Time Mod" : "EG4 Level Mod"); );
+function lfomn(k, t) ( k==0 ? (t==0 ? "LFO1 Freq Mod1" : t==1 ? "LFO1 Freq Mod2" : "LFO1 Amp Mod") : k==1 ? (t==0 ? "LFO2 Freq Mod1" : t==1 ? "LFO2 Freq Mod2" : "LFO2 Amp Mod") : k==2 ? (t==0 ? "LFO3 Freq Mod1" : t==1 ? "LFO3 Freq Mod2" : "LFO3 Amp Mod") : (t==0 ? "LFO4 Freq Mod1" : t==1 ? "LFO4 Freq Mod2" : "LFO4 Amp Mod"); );
+function oscmn(o, t) ( o==0 ? (t==0 ? "OSC1 Pitch Mod1" : t==1 ? "OSC1 Pitch Mod1 Int Ctrl" : "OSC1 Pitch Mod2") : (t==0 ? "OSC2 Pitch Mod1" : t==1 ? "OSC2 Pitch Mod1 Int Ctrl" : "OSC2 Pitch Mod2"); );
+
+// ===== OSC1 / OSC2 pages (page 0 / 1) =====
+o = 0;
+while (o < 2) (
+  IT[o] = se(o, 4.1, 0, 2, 174 + 14*o, 154 + 52*o, 0, o ? 8 : 12, "Type");
+  se(o, 5.1, 0, 20, 175 + 14*o, 155 + 52*o, 0, 3, "Octave");
+  kn(o, 6.1, 0, 176 + 14*o, 156 + 52*o, -12, 12, "Semi");
+  kn(o, 7.1, 0, 177 + 14*o, 157 + 52*o, -50, 50, "Fine");
+  fm(kn(o, 8.1, 0, 178 + 14*o, 158 + 52*o, -100, 100, "Freq Ofs"), 10, 0);
+  kn(o, 4.1, 1, 179 + 14*o, 159 + 52*o, 0, 127, "Center Key");
+  fm(kn(o, 5.1, 1, 180 + 14*o, 160 + 52*o, -50, 100, "Lo Slope"), 50, 0);
+  fm(kn(o, 6.1, 1, 181 + 14*o, 161 + 52*o, -50, 100, "Hi Slope"), 50, 0);
+
+  // type 0: Standard
+  IS[o] = op(o,0,0,0,2,25,464,0,0,8,0,1,"Wave");
+  op(o,0,1,0,0,0,465,1,0,8,0,99,"Edge");
+  op(o,0,2,0,0,0,466,2,0,8,0,99,"Wave Lvl");
+  op(o,0,3,0,0,0,467,3,0,8,0,99,"Tri Lvl");
+  op(o,0,4,0,0,0,468,4,0,8,0,99,"Sine Lvl");
+  op(o,0,5,0,0,0,469,5,0,8,-99,99,"Tri Phase");
+  op(o,0,6,0,0,0,470,6,0,8,-99,99,"Wave Form");
+  op(o,0,7,0,2,35,471,7,0,8,6,9,"Form LFO");
+  op(o,0,8,0,0,0,472,8,0,8,-99,99,"LFO Int");
+  op(o,0,0,1,0,0,475,11,0,8,0,99,"Shape In");
+  op(o,0,1,1,0,0,478,14,0,8,-99,99,"Shape Ofs");
+  op(o,0,2,1,2,26,479,15,0,8,0,1,"Table");
+  op(o,0,3,1,0,0,480,16,0,8,0,99,"Shape");
+  op(o,0,4,1,0,0,483,19,0,8,0,99,"Balance");
+  // type 1: Comb filter
+  op(o,1,0,0,2,28,486,0,0,8,0,5,"Input");
+  op(o,1,1,0,0,0,487,1,0,8,0,99,"Wave Lvl");
+  op(o,1,2,0,0,0,488,2,0,8,0,99,"Noise Lvl");
+  op(o,1,3,0,0,0,489,3,0,8,0,99,"Width");
+  op(o,1,4,0,0,0,492,6,0,8,0,99,"Feedback");
+  op(o,1,5,0,0,0,497,11,0,8,0,99,"High Damp");
+  // type 2: VPM
+  op(o,2,0,0,2,6,500,0,0,8,0,3,"Car Wave");
+  op(o,2,1,0,0,0,501,1,0,8,0,99,"Car Level");
+  op(o,2,2,0,0,0,506,6,0,8,0,99,"Car Shape");
+  op(o,2,3,0,1,0,511,11,0,8,0,1,"Shape Type 2");
+  op(o,2,4,0,0,0,512,12,0,8,0,99,"Feedback");
+  op(o,2,0,1,0,0,513,13,0,8,0,16,"Mod Coarse");
+  op(o,2,1,1,0,0,514,14,0,8,-50,50,"Mod Fine");
+  op(o,2,2,1,2,27,519,19,0,8,0,7,"Mod Wave");
+  op(o,2,3,1,0,0,520,20,0,8,0,99,"Mod Level");
+  // type 3: Resonance
+  op(o,3,5,0,2,29,525,0,0,8,0,4,"Input");
+  op(o,3,6,0,0,0,526,1,0,8,0,99,"In Level");
+  k = 0;
+  while (k < 4) (
+    op(o,3,0,k,0,0,531 + 6*k,6 + 6*k,0,8,0,99,"BPF Res");
+    fm(op(o,3,1,k,0,0,532 + 6*k,7 + 6*k,0,8,0,15,"Harmonic"), 1, 1);
+    op(o,3,2,k,0,0,535 + 6*k,10 + 6*k,0,8,-99,99,"BPF Fine");
+    op(o,3,3,k,0,0,536 + 6*k,11 + 6*k,0,8,0,99,"BPF Lvl");
+    k += 1;
+  );
+  // type 4: Ring mod
+  op(o,4,0,0,2,29,557,0,0,8,0,4,"Input");
+  op(o,4,1,0,2,6,558,1,0,8,0,3,"Car Wave");
+  op(o,4,2,0,0,0,559,2,0,8,0,99,"Depth");
+  op(o,4,3,0,1,0,564,7,0,8,0,1,"Type 2");
+  op(o,4,4,0,0,0,565,8,0,8,0,99,"Wave Edge");
+  // type 5: Cross mod
+  op(o,5,0,0,2,29,566,0,0,8,0,4,"Input");
+  op(o,5,1,0,2,6,567,1,0,8,0,3,"Car Wave");
+  op(o,5,2,0,0,0,568,2,0,8,0,99,"Depth");
+  op(o,5,3,0,0,0,573,7,0,8,0,99,"Wave Edge");
+  // type 6: Sync
+  op(o,6,0,0,2,29,574,0,0,8,0,4,"Input");
+  op(o,6,1,0,2,6,575,1,0,8,0,3,"Slave Wave");
+  op(o,6,2,0,0,0,576,2,0,8,0,99,"Wave Edge");
+  // type 7: Organ (3 drawbars, one per row)
+  d = 0;
+  while (d < 3) (
+    op(o,7,0,d,2,30,577 + 7*d,7*d,0,8,0,3,"Wave");
+    fm(op(o,7,1,d,0,0,578 + 7*d,1 + 7*d,0,8,0,15,"Harmonic"), 1, 1);
+    op(o,7,2,d,0,0,579 + 7*d,2 + 7*d,0,8,-99,99,"Fine");
+    op(o,7,3,d,0,0,580 + 7*d,3 + 7*d,0,8,0,99,"Level");
+    op(o,7,4,d,0,0,583 + 7*d,6 + 7*d,0,8,0,99,"Perc Lvl");
+    d += 1;
+  );
+  op(o,7,6,0,1,0,598,21,0,8,0,1,"Perc Multi");
+  op(o,7,7,0,0,0,599,22,0,8,0,99,"Perc Decay");
+  // type 8: E.Piano
+  op(o,8,0,0,0,0,602,0,0,8,0,99,"Force");
+  op(o,8,1,0,0,0,603,1,0,8,-1,99,"Vel Curve");
+  op(o,8,2,0,0,0,604,2,0,8,0,99,"Width");
+  op(o,8,3,0,0,0,605,3,0,8,0,99,"Click");
+  op(o,8,4,0,0,0,606,4,0,8,0,99,"Decay");
+  op(o,8,5,0,0,0,607,5,0,8,0,99,"Release");
+  op(o,8,0,1,0,0,608,6,0,8,0,99,"Overtone Lvl");
+  op(o,8,1,1,0,0,609,7,0,8,0,99,"Overtone Frq");
+  op(o,8,2,1,0,0,610,8,0,8,0,99,"Overtone Dec");
+  op(o,8,3,1,0,0,611,9,0,8,0,99,"Pickup Pos");
+  op(o,8,4,1,0,0,614,12,0,8,0,49,"Low EQ Freq");
+  op(o,8,5,1,0,0,615,13,0,8,-18,18,"Low EQ Gain");
+  // type 9: Brass
+  op(o,9,0,0,2,31,616,0,0,8,0,5,"Instrument");
+  op(o,9,1,0,1,0,617,1,0,1,0,1,"PB+ Jump");
+  op(o,9,2,0,1,0,618,1,1,1,0,1,"PB- Jump");
+  op(o,9,3,0,2,5,619,2,0,8,1,5,"Press EG");
+  op(o,9,4,0,0,0,620,3,0,8,-99,99,"Press Int");
+  op(o,9,0,1,0,0,626,9,0,8,0,99,"Lip Char");
+  op(o,9,1,1,0,0,632,15,0,8,0,99,"Bell Tone");
+  op(o,9,2,1,0,0,633,16,0,8,0,99,"Bell Res");
+  op(o,9,3,1,0,0,634,17,0,8,0,99,"Noise");
+  op(o,9,4,1,0,0,648,31,0,8,0,99,"Strength");
+  op(o,9,0,2,0,0,645,28,0,8,0,49,"PEQ Freq");
+  op(o,9,1,2,0,0,646,29,0,8,0,29,"PEQ Q");
+  op(o,9,2,2,0,0,647,30,0,8,-18,18,"PEQ Gain");
+  // type 10: Reed
+  op(o,10,0,0,2,32,654,0,0,8,0,16,"Instrument");
+  op(o,10,1,0,1,0,655,1,0,1,0,1,"PB+ Jump");
+  op(o,10,2,0,1,0,656,1,1,1,0,1,"PB- Jump");
+  op(o,10,3,0,2,5,657,2,0,8,1,5,"Press EG");
+  op(o,10,4,0,0,0,658,3,0,8,-99,99,"Press Int");
+  op(o,10,0,1,0,0,668,13,0,8,0,99,"Noise");
+  op(o,10,1,1,0,0,683,28,0,8,0,99,"HPF Fc");
+  op(o,10,2,1,0,0,684,29,0,8,0,99,"HPF Res");
+  op(o,10,3,1,0,0,685,30,0,8,0,49,"PEQ Freq");
+  op(o,10,4,1,0,0,686,31,0,8,0,29,"PEQ Q");
+  op(o,10,5,1,0,0,687,32,0,8,-18,18,"PEQ Gain");
+  op(o,10,0,2,0,0,689,34,0,8,-99,99,"WS Offset");
+  op(o,10,1,2,1,0,690,35,7,1,0,1,"WS Reso");
+  op(o,10,2,2,0,0,691,35,0,7,0,99,"WS Shape");
+  // type 11: Plucked string
+  op(o,11,0,0,0,0,694,0,0,8,0,99,"Atk Level");
+  op(o,11,1,0,0,0,695,1,0,8,-99,99,"AL Vel");
+  op(o,11,2,0,0,0,696,2,0,8,0,99,"Curve Up");
+  op(o,11,3,0,0,0,697,3,0,8,-99,99,"CU Vel");
+  op(o,11,4,0,0,0,698,4,0,8,0,99,"Curve Dn");
+  op(o,11,5,0,0,0,699,5,0,8,-99,99,"CD Vel");
+  op(o,11,6,0,0,0,700,6,0,8,0,99,"Atk Noise");
+  op(o,11,7,0,0,0,701,7,0,8,-99,99,"AN Vel");
+  op(o,11,0,1,0,0,702,8,0,8,0,99,"String Pos");
+  op(o,11,1,1,0,0,705,11,0,8,0,99,"Dispersion");
+  op(o,11,2,1,0,0,708,14,0,8,0,99,"Damping");
+  op(o,11,3,1,0,0,709,15,0,8,-99,99,"Damp Kbd");
+  op(o,11,4,1,0,0,712,18,0,8,0,99,"Decay");
+  op(o,11,5,1,0,0,713,19,0,8,-99,99,"Decay Kbd");
+  op(o,11,6,1,0,0,714,20,0,8,0,99,"Release");
+  op(o,11,7,1,0,0,715,21,0,8,0,99,"Harm Pos");
+  op(o,11,0,2,1,0,718,24,0,8,0,1,"Pickup SW");
+  op(o,11,1,2,0,0,719,25,0,8,0,99,"Pickup Pos");
+  op(o,11,2,2,0,0,722,28,0,8,0,49,"Low EQ Freq");
+  op(o,11,3,2,0,0,723,29,0,8,-18,18,"Low EQ Gain");
+  op(o,11,4,2,0,0,724,30,0,8,0,99,"Low Boost");
+  // type 12: Bowed string
+  op(o,12,0,0,2,5,725,0,0,8,1,5,"Bow EG");
+  op(o,12,1,0,0,0,726,1,0,8,-99,99,"Bow EG Int");
+  op(o,12,2,0,1,0,731,6,0,8,0,1,"Bow Diff");
+  op(o,12,3,0,2,5,732,7,0,8,1,5,"Press EG");
+  op(o,12,4,0,0,0,733,8,0,8,-99,99,"Press Int");
+  op(o,12,5,0,0,0,736,11,0,8,0,99,"Rosin");
+  op(o,12,0,1,0,0,737,12,0,8,0,99,"String Pos");
+  op(o,12,1,1,0,0,740,15,0,8,0,99,"Damping");
+  op(o,12,2,1,0,0,741,16,0,8,0,127,"Damp Key");
+  op(o,12,3,1,0,0,742,17,0,8,-99,99,"Damp Lo Int");
+  op(o,12,4,1,0,0,743,18,0,8,-99,99,"Damp Hi Int");
+  op(o,12,5,1,0,0,746,21,0,8,0,99,"Dispersion");
+  op(o,12,6,1,0,0,749,24,0,8,0,99,"Reflection");
+  op(o,12,0,2,0,0,752,27,0,8,0,49,"PEQ Freq");
+  op(o,12,1,2,0,0,753,28,0,8,0,29,"PEQ Q");
+  op(o,12,2,2,0,0,754,29,0,8,-18,18,"PEQ Gain");
+  o += 1;
+);
+
+// ===== MIX page (2): sub osc, noise, mixer =====
+se(2, 0, 0, 6, 215, 271, 0, 3, "Wave");
+se(2, 1, 0, 20, 202, 258, 0, 3, "Octave");
+kn(2, 2, 0, 203, 259, -12, 12, "Semi");
+kn(2, 3, 0, 204, 260, -50, 50, "Fine");
+fm(kn(2, 4, 0, 205, 261, -100, 100, "Freq Ofs"), 10, 0);
+kn(2, 5, 0, 206, 262, 0, 127, "Center Key");
+fm(kn(2, 6, 0, 207, 263, -50, 100, "Lo Slope"), 50, 0);
+fm(kn(2, 7, 0, 208, 264, -50, 100, "Hi Slope"), 50, 0);
+se(2, 0, 1.35, 12, 216, 272, 0, 3, "Filter");
+kn(2, 1, 1.35, 217, 273, 0, 99, "Trim");
+kn(2, 2, 1.35, 218, 274, 0, 99, "Cutoff");
+kn(2, 3, 1.35, 223, 279, 0, 99, "Reso");
+j = 0;
+while (j < 10) (
+  kn(2, j, 2.7, 224 + 3*j, 280 + 3*j, 0, 99, mixname(j));
+  j += 1;
+);
+tg(2, 0, 4.05, 254, 310, 0, "OSC1");
+tg(2, 1, 4.05, 255, 310, 1, "OSC2");
+tg(2, 2, 4.05, 256, 310, 2, "Sub");
+tg(2, 3, 4.05, 257, 310, 3, "Noise");
+
+// ===== FILTER page (3) =====
+f = 0;
+while (f < 2) (
+  cx0 = f * 6.15; b = 27 * f;
+  FT[f] = se(3, cx0, 1.45, 4, 261 + b, 312 + b, 1, 5, "Type");
+  kn(3, cx0 + 1, 1.45, 262 + b, 313 + b, 0, 99, "Trim");
+  FC[f] = kn(3, cx0 + 2, 1.45, 263 + b, 314 + b, 0, 99, "Cutoff");
+  FR[f] = kn(3, cx0 + 3, 1.45, 274 + b, 325 + b, 0, 99, "Reso");
+  se(3, cx0 + 4, 1.45, 5, 268 + b, 319 + b, 1, 5, "Mod EG");
+  kn(3, cx0 + 5, 1.45, 269 + b, 320 + b, -99, 99, "EG Int");
+  kn(3, cx0, 2.45, 264 + b, 315 + b, 0, 127, "Low Key");
+  kn(3, cx0 + 1, 2.45, 265 + b, 316 + b, 0, 127, "High Key");
+  kn(3, cx0 + 2, 2.45, 266 + b, 317 + b, -99, 99, "Lo Int");
+  kn(3, cx0 + 3, 2.45, 267 + b, 318 + b, -99, 99, "Hi Int");
+  kn(3, cx0, 3.45, 277 + b, 328 + b, 0, 99, "B Trim");
+  kn(3, cx0 + 1, 3.45, 278 + b, 329 + b, 0, 99, "B Cutoff");
+  kn(3, cx0 + 2, 3.45, 286 + b, 337 + b, 0, 99, "B Reso");
+  kn(3, cx0 + 3, 3.45, 283 + b, 334 + b, -99, 99, "B EG Int");
+  f += 1;
+);
+seb(3, 0, 4.75, 7, 258, 311, 0, 2, 0, 2, "Routing");
+tg(3, 1, 4.75, 259, 311, 2, "F2 Link");
+seb(3, 2, 4.75, 8, 260, 311, 4, 2, 1, 3, "EG Knob Tgt");
+
+// ===== AMP page (4) =====
+kn(4, 5, 0, 315, 366, 0, 99, "Amp 1");
+kn(4, 6, 0, 316, 367, 0, 127, "Low Key");
+kn(4, 7, 0, 317, 368, 0, 127, "High Key");
+kn(4, 8, 0, 318, 369, -99, 99, "Lo Int");
+kn(4, 9, 0, 319, 370, -99, 99, "Hi Int");
+se(4, 10, 0, 5, 320, 371, 1, 5, "Mod EG");
+kn(4, 5, 1, 324, 375, 0, 99, "Amp 2");
+kn(4, 6, 1, 325, 376, 0, 127, "Low Key");
+kn(4, 7, 1, 326, 377, 0, 127, "High Key");
+kn(4, 8, 1, 327, 378, -99, 99, "Lo Int");
+kn(4, 9, 1, 328, 379, -99, 99, "Hi Int");
+se(4, 10, 1, 5, 329, 380, 1, 5, "Mod EG");
+iAEG = kn(4, 0, 2.2, 334, 385, 0, 99, "Atk Time");
+kn(4, 1, 2.2, 335, 386, 0, 99, "Atk Lvl");
+kn(4, 2, 2.2, 336, 387, 0, 99, "Dec Time");
+kn(4, 3, 2.2, 337, 388, 0, 99, "Brk Lvl");
+kn(4, 4, 2.2, 338, 389, 0, 99, "Slp Time");
+kn(4, 5, 2.2, 339, 390, 0, 99, "Sus Lvl");
+kn(4, 6, 2.2, 340, 391, 0, 99, "Rel Time");
+kn(4, 7, 2.2, 344, 395, -99, 99, "Vel Ctrl");
+kn(4, 0, 3.6, 352, 403, 0, 127, "Panpot");
+kn(4, 1, 3.6, 355, 406, 0, 127, "Out Level");
+
+// ===== EG pages (5..8) =====
+k = 0;
+while (k < 4) (
+  j = 0;
+  while (j < 9) (
+    idx = kn(5 + k, j, 2.2, 31 + 19*k + j, 25 + 19*k + j, (j % 2) == 0 ? -99 : 0, 99, egkn(j));
+    j == 0 ? ( EGB[k] = idx; );
+    j += 1;
+  );
+  kn(5 + k, 9, 2.2, 42 + 19*k, 25 + 19*k + 11, -99, 99, "Vel Ctrl");
+  k += 1;
+);
+
+// ===== LFO page (9) =====
+k = 0;
+while (k < 4) (
+  lb = 101 + 11*k; pb = 14*k; ry = k * 1.28;
+  seb(9, 0, ry, 3, 107 + pb, lb, 0, 5, 0, 17, "Wave");
+  seb(9, 1, ry, 11, 108 + pb, lb, 6, 2, 0, 2, "Key Sync");
+  kn(9, 2, ry, 109 + pb, lb + 1, 0, 199, "Freq");
+  kn(9, 3, ry, 114 + pb, lb + 6, 0, 99, "Fade In");
+  kn(9, 4, ry, 117 + pb, lb + 9, -50, 50, "Offset");
+  tg(9, 5, ry, 118 + pb, lb + 10, 7, "MIDI Sync");
+  knb(9, 6, ry, 119 + pb, lb + 10, 4, 3, 0, 7, "Sync Base");
+  fm(knb(9, 7, ry, 120 + pb, lb + 10, 0, 4, 0, 15, "Sync Time"), 1, 1);
+  k += 1;
+);
+
+// ===== FX page (10) =====
+kn(10, 0, 0, 356, 407, 0, 100, "FX Send");
+se(10, 1.2, 0, 14, 359, 410, 0, 14, "FX 1");
+se(10, 2.4, 0, 15, 360, 433, 0, 10, "FX 2");
+se(10, 3.6, 0, 16, 361, 456, 0, 2, "Master FX");
+kn(10, 0, 1.4, 362, 475, 0, 49, "EQ Lo Freq");
+fm(kn(10, 1, 1.4, 363, 476, -36, 36, "EQ Lo Gain"), 2, 0);
+kn(10, 2, 1.4, 364, 477, 0, 49, "EQ Hi Freq");
+fm(kn(10, 3, 1.4, 365, 478, -36, 36, "EQ Hi Gain"), 2, 0);
+
+// ===== COMMON page (11) =====
+se(11, 0, 0, 13, 17, 16, 0, 17, "Category");
+fm(kn(11, 1, 0, 18, 17, 0, 15, "User Group"), 1, 1);
+tg(11, 2, 0, 19, 18, 0, "Hold");
+seb(11, 3, 0, 10, 20, 18, 1, 2, 0, 2, "Key Priority");
+seb(11, 4, 0, 9, 21, 18, 3, 2, 0, 2, "Voice Assign");
+kn(11, 5, 0, 23, 20, 1, 127, "Retrig Thr");
+seb(11, 0, 1.3, 34, 24, 21, 0, 2, 0, 3, "Unison Type");
+tg(11, 1, 1.3, 25, 21, 2, "Unison");
+tg(11, 2, 1.3, 26, 21, 3, "Uni Dynamic");
+kn(11, 3, 1.3, 27, 22, 0, 99, "Detune");
+seb(11, 0, 2.6, 18, 28, 23, 0, 4, 0, 11, "Scale Key");
+seb(11, 1, 2.6, 17, 29, 23, 4, 4, 0, 10, "Scale Type");
+kn(11, 2, 2.6, 30, 24, 0, 99, "Rand Pitch");
+kn(11, 4, 2.6, 163, 145, -60, 24, "PB Int +");
+kn(11, 5, 2.6, 164, 146, -60, 24, "PB Int -");
+knb(11, 6, 2.6, 165, 147, 0, 4, 0, 15, "PB Step +");
+knb(11, 7, 2.6, 166, 147, 4, 4, 0, 15, "PB Step -");
+tg(11, 0, 3.9, 169, 150, 0, "Portamento");
+tg(11, 1, 3.9, 170, 150, 1, "Porta Fing");
+kn(11, 2, 3.9, 171, 151, 0, 99, "Porta Time");
+
+// ===== CTRL / ARP page (12) =====
+seb(12, 0, 0, 21, 366, 479, 0, 7, 0, 7, "SW1 Func");
+tg(12, 1, 0, 367, 479, 7, "SW1 Unlatch");
+seb(12, 2, 0, 22, 368, 480, 0, 7, 0, 7, "SW2 Func");
+tg(12, 3, 0, 369, 480, 7, "SW2 Unlatch");
+seb(12, 4, 0, 23, 370, 481, 0, 7, 0, 12, "Foot SW");
+tg(12, 5, 0, 371, 481, 7, "Foot Unlatch");
+seb(12, 6, 0, 24, 372, 482, 0, 3, 0, 5, "Pedal Func");
+tg(12, 7, 0, 373, 482, 3, "Pad Hold");
+kn(12, 0, 1.5, 374, 483, 0, 19, "Pattern");
+tg(12, 1, 1.5, 375, 484, 0, "Latch");
+tg(12, 2, 1.5, 376, 484, 1, "Key Sync");
+fm(knb(12, 3, 1.5, 377, 484, 2, 2, 0, 3, "Octaves"), 1, 1);
+tg(12, 4, 1.5, 378, 484, 4, "Keyboard");
+tg(12, 5, 1.5, 379, 484, 5, "Auto Run");
+kn(12, 6, 1.5, 380, 485, -127, 127, "Vel Ctrl");
+kn(12, 7, 1.5, 381, 486, -127, 127, "Gate Ctrl");
+se(12, 8, 1.5, 19, 382, 487, 0, 5, "Resolution");
+fm(kn(12, 9, 1.5, 383, 488, 0, 255, "Speed"), 1, 30);
+
+// ===== MOD page (13): modulation matrix rows =====
+mrow("Common Pitch", 167, 148, 168, 149);
+mrow("Portamento Time", 172, 152, 173, 153);
+o = 0;
+while (o < 2) (
+  mrow(oscmn(o, 0), 182 + 14*o, 162 + 52*o, 183 + 14*o, 163 + 52*o);
+  mrow(oscmn(o, 1), 184 + 14*o, 164 + 52*o, 185 + 14*o, 165 + 52*o);
+  mrow(oscmn(o, 2), 186 + 14*o, 166 + 52*o, 187 + 14*o, 167 + 52*o);
+  o += 1;
+);
+mrow("Sub Pitch Mod1", 209, 265, 210, 266);
+mrow("Sub Pitch Mod1 Int Ctrl", 211, 267, 212, 268);
+mrow("Sub Pitch Mod2", 213, 269, 214, 270);
+mrow("Noise Cutoff Mod1", 219, 275, 220, 276);
+mrow("Noise Cutoff Mod2", 221, 277, 222, 278);
+j = 0;
+while (j < 10) (
+  mrow(mixmod(j), 225 + 3*j, 281 + 3*j, 226 + 3*j, 282 + 3*j);
+  j += 1;
+);
+mrow("Filter 1 Cutoff Mod1", 270, 321, 271, 322);
+mrow("Filter 1 Cutoff Mod2", 272, 323, 273, 324);
+mrow("Filter 1 Reso Mod", 275, 326, 276, 327);
+mrow("Filter 2 Cutoff Mod1", 297, 348, 298, 349);
+mrow("Filter 2 Cutoff Mod2", 299, 350, 300, 351);
+mrow("Filter 2 Reso Mod", 302, 353, 303, 354);
+mrow("Amp 1 Mod", 322, 373, 323, 374);
+mrow("Amp 2 Mod", 331, 382, 332, 383);
+mrow("Amp EG Level Mod", 342, 393, 343, 394);
+mrow("Amp EG Time Mod", 345, 396, 346, 397);
+k = 0;
+while (k < 4) (
+  mrow(egmn(k, 0), 40 + 19*k, 34 + 19*k, 41 + 19*k, 35 + 19*k);
+  mrow(egmn(k, 1), 43 + 19*k, 37 + 19*k, 44 + 19*k, 38 + 19*k);
+  k += 1;
+);
+k = 0;
+while (k < 4) (
+  lb = 101 + 11*k; pb = 14*k;
+  mrow(lfomn(k, 0), 110 + pb, lb + 2, 111 + pb, lb + 3);
+  mrow(lfomn(k, 1), 112 + pb, lb + 4, 113 + pb, lb + 5);
+  mrow(lfomn(k, 2), 115 + pb, lb + 7, 116 + pb, lb + 8);
+  k += 1;
+);
+mrow("Panpot Mod", 353, 404, 354, 405);
+mrow("FX Send Mod", 357, 408, 358, 409);
+
+@slider
+chan = slider1 - 1;
+idbias = -slider2;
+
+@serialize
+ser_np = np;
+file_var(0, ser_np);
+ser_np == np ? (
+  file_mem(0, P_VAL, np);
+  file_var(0, curbank);
+  file_var(0, curprog);
+);
+
+@block
+while ((blen = midirecv_buf(moffs, RBUF, 4096)) > 0) (
+  midisend_buf(moffs, RBUF, blen);
+  RBUF[0] == 240 ? handle_sysex(blen);
+);
+(qh - qt) > 255 ? (qt = qh - 255);
+sent = 0;
+while (qt < qh && sent < 5) (
+  send_param(QB[qt & 255]);
+  qt += 1; sent += 1;
+);
+while (cqt < cqh) (
+  cb = (cqt & 31) * 16;
+  cn2 = CMDB[cb];
+  i = 0;
+  while (i < cn2) ( BUF[i] = CMDB[cb + 1 + i]; i += 1; );
+  midisend_buf(0, BUF, cn2);
+  cqt += 1;
+);
+
+@gfx 1000 660
+gfx_clear = 24 + 25*256 + 30*65536;
+fonts_ok ? 0 : (
+  gfx_setfont(1, "Arial", 12);
+  gfx_setfont(2, "Arial", 11);
+  gfx_setfont(3, "Arial", 22, 98);
+  fonts_ok = 1;
+);
+gfx_setfont(2);
+mdown = mouse_cap & 1;
+mclick = mdown && !last_down;
+rclick = (mouse_cap & 2) && !last_r;
+wheel_used = 0;
+tnow = time_precise();
+
+// ---- header ----
+setc(18,19,24); gfx_rect(0, 0, 1000, 92);
+gfx_setfont(3); setc(96,215,255); gfx_x = 18; gfx_y = 14; gfx_drawstr("Z1"); gfx_setfont(2); gfx_x = 54; gfx_y = 22; gfx_drawstr("CONTROL PANEL");
+setc(8,16,12); gfx_rect(170, 8, 330, 42);
+setc(40,70,50); gfx_rect(170, 8, 330, 42, 0);
+sprintf(#hdr, "%s:%03d  %s", curbank ? "B" : "A", curprog + 1, #pname);
+gfx_setfont(3); setc(120,255,150); gfx_x = 180; gfx_y = 17; gfx_drawstr(#hdr); gfx_setfont(2);
+btn(510, 12, 30, 34, "<", 0) ? ( curprog = (curprog + 127) % 128; do_pc(); setst(2); );
+btn(544, 12, 30, 34, ">", 0) ? ( curprog = (curprog + 1) % 128; do_pc(); setst(2); );
+btn(580, 12, 74, 34, curbank ? "BANK B" : "BANK A", 0) ? ( curbank = !curbank; do_pc(); setst(2); );
+btn(660, 12, 56, 34, "GET", 0) ? ( req_current(); setst(2); );
+wr_armed = (wr_t > 0) && (tnow - wr_t < 3);
+btn(722, 12, 76, 34, wr_armed ? "CONFIRM" : "WRITE", wr_armed) ? (
+  wr_armed ? ( write_prog(curbank, curprog); setst(3); wr_t = 0; ) : ( wr_t = tnow; );
+);
+sprintf(#chs, "CH %d", chan + 1);
+setc(130,136,150); gfx_x = 812; gfx_y = 12; gfx_drawstr(#chs);
+(st_code > 0 && tnow - st_t < 5) ? (
+  getitem(STTXT, st_code, #stt);
+  setc(255,168,76); gfx_x = 812; gfx_y = 30; gfx_drawstr(#stt);
+);
+
+// ---- tabs ----
+i = 0;
+while (i < 14) (
+  tx = GX + i*66;
+  act = (page == i);
+  hot = inbox(tx, 60, 62, 26);
+  setc(act ? 60 : (hot ? 46 : 36), act ? 66 : (hot ? 50 : 38), act ? 80 : (hot ? 60 : 46));
+  gfx_rect(tx, 60, 62, 26);
+  act ? ( setc(96,215,255); gfx_rect(tx, 84, 62, 2); );
+  getitem(TABS, i, #tb);
+  act ? setc(255,255,255) : setc(170,176,190);
+  txt_cc(#tb, tx + 31, 73);
+  (hot && mclick) ? ( page = i; mclick = 0; mscroll = 0; );
+  i += 1;
+);
+
+// ---- page backdrops (panels / displays) ----
+page < 2 ? (
+  ty = P_VAL[IT[page]];
+  getitem(LSTR[2], ty, #tn);
+  sprintf(#ttl, "OSC %d  -  %s", page + 1, #tn);
+  draw_osc(page);
+  panel(GX + 4.0*CW - 6, GY - 18, 5.3*CW, 184, "PITCH");
+  panel(GX - 6, GY + 2.2*CH - 18, 11.7*CW, 358, #ttl);
+);
+page == 2 ? (
+  panel(GX - 6, GY - 18, 8*CW + 6, 98, "SUB OSC");
+  panel(GX - 6, GY + 1.35*CH - 18, 4*CW + 6, 98, "NOISE");
+  panel(GX - 6, GY + 2.7*CH - 18, 10*CW + 6, 98, "MIXER LEVELS");
+  panel(GX - 6, GY + 4.05*CH - 18, 4*CW + 6, 98, "MIXER SWITCHES");
+);
+page == 3 ? (
+  f = 0;
+  while (f < 2) (
+    px = GX + f*6.15*CW;
+    panel(px - 6, GY - 18, 6*CW + 6, 395, f ? "FILTER 2" : "FILTER 1");
+    draw_filt(px, GY, 6*CW - 6, 100, P_VAL[FT[f]], P_VAL[FC[f]], P_VAL[FR[f]]);
+    f += 1;
+  );
+  panel(GX - 6, GY + 4.75*CH - 18, 3*CW + 6, 98, "ROUTING");
+);
+page == 4 ? (
+  panel(GX - 6, GY - 18, 4.8*CW, 184, "AMP ENVELOPE");
+  draw_eg(GX, GY, 360, 160, 0, P_VAL[iAEG], P_VAL[iAEG+1], P_VAL[iAEG+2], P_VAL[iAEG+3], P_VAL[iAEG+4], P_VAL[iAEG+5], P_VAL[iAEG+6], 0, 0);
+  panel(GX + 5*CW - 6, GY - 18, 6.2*CW, 184, "AMP 1 / AMP 2");
+  panel(GX - 6, GY + 2.2*CH - 18, 8*CW + 6, 98, "AMP EG");
+  panel(GX - 6, GY + 3.6*CH - 18, 2*CW + 6, 98, "OUTPUT");
+);
+(page >= 5 && page <= 8) ? (
+  e = EGB[page - 5];
+  sprintf(#ttl, "EG %d", page - 4);
+  panel(GX - 6, GY - 18, 11*CW, 184, #ttl);
+  draw_eg(GX, GY, 11*CW - 12, 160, P_VAL[e], P_VAL[e+1], P_VAL[e+2], P_VAL[e+3], P_VAL[e+4], P_VAL[e+5], P_VAL[e+6], P_VAL[e+7], P_VAL[e+8], 1);
+  panel(GX - 6, GY + 2.2*CH - 18, 10.2*CW, 98, "LEVELS / TIMES");
+);
+page == 9 ? (
+  k = 0;
+  while (k < 4) (
+    sprintf(#ttl, "LFO %d", k + 1);
+    panel(GX - 6, GY + k*1.28*CH - 18, 8*CW + 6, 98, #ttl);
+    k += 1;
+  );
+);
+page == 10 ? (
+  panel(GX - 6, GY - 18, 4.8*CW, 98, "EFFECTS");
+  panel(GX - 6, GY + 1.4*CH - 18, 4*CW + 6, 98, "2-BAND EQ");
+  setc(130,136,150); gfx_x = GX; gfx_y = GY + 2.8*CH;
+  gfx_drawstr("FX1 / FX2 / Master effect parameter pages are not in this version - edit those on the Z1.");
+);
+page == 11 ? (
+  panel(GX - 6, GY - 18, 6*CW + 6, 98, "PROGRAM");
+  panel(GX - 6, GY + 1.3*CH - 18, 4*CW + 6, 98, "UNISON");
+  panel(GX - 6, GY + 2.6*CH - 18, 3*CW + 6, 98, "SCALE");
+  panel(GX + 4*CW - 6, GY + 2.6*CH - 18, 4*CW + 6, 98, "PITCH BEND");
+  panel(GX - 6, GY + 3.9*CH - 18, 3*CW + 6, 98, "PORTAMENTO");
+);
+page == 12 ? (
+  panel(GX - 6, GY - 18, 8*CW + 6, 98, "CONTROLLERS");
+  panel(GX - 6, GY + 1.5*CH - 18, 10*CW + 6, 98, "LINK ARPEGGIO");
+);
+
+// ---- widgets ----
+page < 13 ? (
+  n = 0;
+  while (n < np) (
+    P_PG[n] == page ? (
+      show = 1;
+      P_TY[n] >= 0 ? ( show = (P_VAL[IT[page]] == P_TY[n]); );
+      show ? (
+        x = GX + P_X[n]*CH*0 + P_X[n]*CW; y = GY + P_Y[n]*CH; k = P_KIND[n];
+        k == 0 ? ui_knob(n, x, y) : k == 1 ? ui_tog(n, x, y) : ui_sel(n, x, y);
+      );
+    );
+    n += 1;
+  );
+) : (
+  (mouse_x < 320 && mouse_wheel != 0) ? ( mscroll -= mouse_wheel * 0.25; wheel_used = 1; );
+  mscroll = max(0, min(max(0, nr*26 - 540), mscroll));
+  i = 0;
+  while (i < nr) (
+    y = GY - 4 + i*26 - mscroll;
+    (y >= 94 && y < 640) ? (
+      (i % 2) ? ( setc(30,31,38); gfx_rect(GX - 6, y, 940, 24); );
+      setc(200,204,214); gfx_x = GX + 4; gfx_y = y + 6; gfx_drawstr(M_LBL[i]);
+      ui_selw(M_S[i], 330, y + 1, 150, 22);
+      ui_hs(M_I[i], 500, y + 3, 420, 18);
+    );
+    i += 1;
+  );
+);
+
+// ---- end of frame ----
+!mdown ? (drag_n = -1);
+last_down = mdown; last_r = mouse_cap & 2; last_my = mouse_y; last_mx = mouse_x;
+mouse_wheel = 0;
